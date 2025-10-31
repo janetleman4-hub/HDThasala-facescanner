@@ -1,0 +1,576 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ระบบเช็คชื่อด้วยใบหน้า</title>
+    <!-- โหลด Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- โหลด face-api.js -->
+    <script src="https://cdn.jsdelivr.net/npm/face-api.js@0.22.2/dist/face-api.min.js"></script>
+    
+    <style>
+        /* สไตล์สำหรับวิดีโอและ canvas */
+        #video, #overlay {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            object-fit: cover; /* ให้วิดีโอเต็มกรอบ */
+        }
+        #video-container {
+            position: relative;
+            width: 100%;
+            /* ใช้ aspect ratio 16:9 สำหรับวิดีโอ */
+            padding-top: 56.25%; /* 9 / 16 * 100% */
+            overflow: hidden;
+            border-radius: 0.5rem; /* rounded-lg */
+            background-color: #333; /* สีพื้นหลังเผื่อกล้องยังไม่โหลด */
+        }
+        
+        /* สไตล์สำหรับสถานะ */
+        #status-box {
+            transition: all 0.3s ease-in-out;
+        }
+
+        /* Glow effect สำหรับกล่องลงทะเบียน */
+        @keyframes glow-pulse {
+            0%, 100% { box-shadow: 0 0 12px 2px rgba(96, 165, 250, 0.6); } /* blue-400 */
+            50% { box-shadow: 0 0 20px 6px rgba(96, 165, 250, 0.9); }
+        }
+        .glow-prompt {
+            animation: glow-pulse 1.5s infinite;
+        }
+    </style>
+</head>
+<body class="bg-gray-100 min-h-screen font-sans flex items-center justify-center p-4">
+
+    <div class="container mx-auto max-w-6xl w-full">
+        <h1 class="text-3xl font-bold text-center text-blue-600 mb-6">ระบบเช็คชื่อด้วยใบหน้า (Face Attendance)</h1>
+
+        <!-- ส่วนแสดงสถานะ -->
+        <div id="status-box" class="bg-blue-100 border-l-4 border-blue-500 text-blue-700 p-4 rounded-lg mb-6 shadow-md" role="alert">
+            <p class="font-bold">สถานะ</p>
+            <p id="status-text">กำลังโหลดโมเดล AI...</p>
+        </div>
+
+        <div class="flex flex-col lg:flex-row gap-6">
+
+            <!-- คอลัมน์ซ้าย: กล้องและส่วนควบคุม -->
+            <div class="lg:w-1/2 w-full">
+                
+                <!-- 1. ส่วนลงทะเบียน -->
+                <div id="registration-box" class="bg-white p-6 rounded-lg shadow-lg mb-6 transition-all duration-300">
+                    <h2 class="text-xl font-semibold mb-4 text-gray-800 border-b pb-2">1. ลงทะเบียนใบหน้า (ระบบจะจดจำถาวร)</h2>
+                    <p id="register-status" class="text-sm text-gray-500 mb-4">เมื่อกล้องเห็นใบหน้าของคุณ ให้กรอกข้อมูลและกดลงทะเบียน (ต้องทำเพียงครั้งเดียว)</p>
+                    <div class="space-y-4">
+                        <input id="name-input" type="text" placeholder="กรอกชื่อ-สกุล" class="w-full px-4 py-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500">
+                        <input id="phone-input" type="text" placeholder="กรอกเบอร์มือถือ" class="w-full px-4 py-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500">
+                        <button id="register-button" class="w-full bg-blue-500 text-white font-bold py-2 px-4 rounded-lg hover:bg-blue-600 transition duration-300 disabled:bg-gray-400">
+                            ลงทะเบียนใบหน้า
+                        </button>
+                    </div>
+                </div>
+
+                <!-- 2. ส่วนแสดงกล้อง -->
+                <div class="bg-white p-4 rounded-lg shadow-lg">
+                    <h2 class="text-xl font-semibold mb-4 text-gray-800">2. กล้องสำหรับเช็คชื่อ</h2>
+                    <div id="video-container" class="rounded-lg shadow-inner">
+                        <video id="video" autoplay muted playsinline></video>
+                        <canvas id="overlay"></canvas>
+                    </div>
+                </div>
+
+                <!-- 
+                *** ส่วนที่ 3 (ช่องกรอก URL) ถูกลบออกไปแล้ว ***
+                -->
+
+            </div>
+
+            <!-- คอลัมน์ขวา: บันทึกการเข้างาน -->
+            <div class="lg:w-1/2 w-full">
+                <div class="bg-white p-6 rounded-lg shadow-lg h-full max-h-[80vh] lg:max-h-[1000px]">
+                    <h2 class="text-xl font-semibold mb-4 text-gray-800 border-b pb-2">บันทึกการเข้างาน (อัตโนมัติ)</h2>
+                    <div id="attendance-log-container" class="space-y-3 overflow-y-auto h-[60vh] lg:h-[calc(100%-4rem)] pr-2">
+                        <!-- Log entries will be added here dynamically -->
+                    </div>
+                </div>
+            </div>
+
+        </div>
+    </div>
+
+    <script>
+        // -----------------------------------------------------------------
+        // *** URL ของคุณถูก "ฝัง" (Hard-code) ไว้ที่นี่แล้ว ***
+        // -----------------------------------------------------------------
+        const GOOGLE_SHEET_URL = "https://script.google.com/macros/s/AKfycbzsIrH147Tal2IrMIEQHtH2GfWxx5mB4NLhQMZKLRP9BQt5HoAq5rPDLokBk-hGOKiK/exec";
+        
+        const video = document.getElementById('video');
+        const overlay = document.getElementById('overlay');
+        const statusText = document.getElementById('status-text');
+        const registerButton = document.getElementById('register-button');
+        const nameInput = document.getElementById('name-input');
+        const phoneInput = document.getElementById('phone-input');
+        // const googleSheetURLInput = document.getElementById('google-sheet-url'); // ไม่ต้องใช้แล้ว
+        const attendanceLogContainer = document.getElementById('attendance-log-container');
+        const registrationBox = document.getElementById('registration-box');
+        const registerStatus = document.getElementById('register-status');
+        
+        // URL สำหรับโหลดโมเดล (ใช้ CDN ของ jsdelivr)
+        const MODEL_URL = 'https://cdn.jsdelivr.net/gh/justadudewhohacks/face-api.js@0.22.2/weights';
+
+        let labeledFaceDescriptors = []; // เก็บ "ลายพิมพ์ใบหน้า" ที่ลงทะเบียนแล้ว
+        let faceMatcher = null; // ตัวเปรียบเทียบใบหน้า
+        let lastDetection = {}; // เก็บเวลาที่เช็คชื่อคนนั้นล่าสุด
+        let isDetecting = true; // เปิด/ปิด การตรวจจับ
+        let registeredUsers = new Map(); // เก็บข้อมูลผู้ใช้ (name -> phone)
+
+        // -----------------------------------------------------------------
+        // 1. โหลดโมเดล AI และ เริ่มกล้อง
+        // -----------------------------------------------------------------
+        async function loadModelsAndStartCamera() {
+            try {
+                // โหลดโมเดล
+                updateStatus("กำลังโหลดโมเดล AI... (อาจใช้เวลาสักครู่)", "blue");
+                await Promise.all([
+                    faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL),
+                    faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL),
+                    faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_URL),
+                    faceapi.nets.ssdMobilenetv1.loadFromUri(MODEL_URL)
+                ]);
+                
+                // เริ่มกล้อง
+                updateStatus("กำลังเปิดกล้อง...", "blue");
+                const stream = await navigator.mediaDevices.getUserMedia({ 
+                    video: { facingMode: 'user' }, // ใช้กล้องหน้า
+                    audio: false 
+                });
+                video.srcObject = stream;
+                
+                video.onloadedmetadata = () => {
+                    setupCanvas();
+                    // หลังจากกล้องพร้อม, โหลดข้อมูลผู้ใช้ (จาก URL ที่ฝังไว้)
+                    loadRegisteredUsers();
+                };
+
+            } catch (err) {
+                console.error("เกิดข้อผิดพลาดในการโหลดโมเดลหรือกล้อง:", err);
+                updateStatus(`เกิดข้อผิดพลาด: ${err.message}`, "red");
+            }
+        }
+        
+        // -----------------------------------------------------------------
+        // 2. โหลดข้อมูลผู้ใช้ที่ลงทะเบียนไว้ (จาก Google Sheet)
+        // -----------------------------------------------------------------
+        async function loadRegisteredUsers() {
+            // ใช้ URL ที่ฝังไว้โดยตรง
+            const sheetURL = GOOGLE_SHEET_URL;
+            
+            // ตรวจสอบ URL (เผื่อไว้)
+            if (!isValidSheetURL(sheetURL)) {
+                 updateStatus("URL ของ Apps Script (ที่ฝังไว้) ไม่ถูกต้อง", "red");
+                 startFaceDetection(); // เริ่มตรวจจับ แต่จะไม่มีคนในระบบ
+                 return;
+            }
+            
+            updateStatus("กำลังโหลดข้อมูลผู้ใช้จาก Google Sheets...", "blue");
+            
+            try {
+                // เราใช้ GET request ไปยัง URL ของ Apps Script
+                const response = await fetch(sheetURL); 
+                
+                if (!response.ok) {
+                    throw new Error(`Server responded with status: ${response.status}`);
+                }
+                
+                const data = await response.json();
+                
+                if (data.success && data.users && data.users.length > 0) {
+                    const users = data.users;
+                    labeledFaceDescriptors = [];
+                    registeredUsers.clear();
+
+                    for (const user of users) {
+                        const name = user.name;
+                        const phone = user.phone;
+                        
+                        // แปลง descriptor (array ธรรมดา) กลับเป็น Float32Array
+                        const descriptor = new Float32Array(user.descriptor);
+                        
+                        labeledFaceDescriptors.push(new faceapi.LabeledFaceDescriptors(name, [descriptor]));
+                        registeredUsers.set(name, phone); // เก็บเบอร์มือถือไว้ด้วย
+                    }
+                    
+                    // สร้างตัวเปรียบเทียบใบหน้าใหม่
+                    faceMatcher = new faceapi.FaceMatcher(labeledFaceDescriptors, 0.6);
+                    
+                    updateStatus(`โหลดข้อมูลผู้ใช้ ${users.length} คน สำเร็จ! ระบบพร้อมเช็คชื่อ`, "green");
+                } else if (data.success && data.users.length === 0) {
+                    updateStatus("ยังไม่มีผู้ใช้ลงทะเบียนในระบบ (Google Sheet) ระบบพร้อมเช็คชื่อ", "green");
+                } else {
+                    // นี่คือ Error ที่ Apps Script ส่งกลับมา (เช่น structure incorrect)
+                    throw new Error(data.message || "Failed to parse user data");
+                }
+                
+            } catch (err) {
+                console.error("เกิดข้อผิดพลาดในการโหลดข้อมูลผู้ใช้:", err);
+                
+                // ให้คำแนะนำที่ชัดเจนขึ้นสำหรับ Error ที่พบบ่อย
+                let userFriendlyMessage = err.message; // <-- จะแสดง Error ที่แท้จริงจาก Apps Script
+
+                // เราจะยังคงให้คำแนะนำสำหรับ Network Error พื้นฐาน
+                // แต่จะปล่อยให้ Error เกี่ยวกับ 'structure' (โครงสร้าง)
+                // แสดงผลตามที่ Apps Script ส่งมาโดยตรง เพื่อไม่ให้ข้อมูลขัดแย้งกัน
+                if (err.message.includes("Failed to fetch")) {
+                    userFriendlyMessage = "ไม่สามารถเชื่อมต่อ (Fetch) ไปยัง URL ได้ กรุณาตรวจสอบว่า URL ถูกต้อง และ Deploy Apps Script เป็น 'Anyone'";
+                } else if (err.message.includes("Unexpected token")) {
+                     userFriendlyMessage = "ข้อมูลที่ได้รับจาก Google Sheet ไม่ใช่ JSON (อาจเป็นหน้า HTML Error) กรุณาตรวจสอบว่า Deploy Apps Script ถูกต้องหรือไม่";
+                }
+                
+                updateStatus(`โหลดข้อมูลผู้ใช้ไม่สำเร็จ: ${userFriendlyMessage}`, "red");
+            }
+            
+            // ไม่ว่าจะโหลดสำเร็จหรือไม่ ก็เริ่มการตรวจจับ
+            startFaceDetection();
+        }
+
+        // -----------------------------------------------------------------
+        // 3. ตั้งค่า Canvas และเริ่มการตรวจจับ
+        // -----------------------------------------------------------------
+        function setupCanvas() {
+            const displaySize = { width: video.clientWidth, height: video.clientHeight };
+            faceapi.matchDimensions(overlay, displaySize);
+            overlay.width = displaySize.width;
+            overlay.height = displaySize.height;
+        }
+        
+        function startFaceDetection() {
+            if (isDetecting) {
+                requestAnimationFrame(detectFaces);
+            }
+        }
+        
+        async function detectFaces() {
+            if (!isDetecting || video.paused || video.ended) {
+                return;
+            }
+
+            const displaySize = { width: overlay.width, height: overlay.height };
+            
+            // ตรวจจับใบหน้าทั้งหมด
+            const detections = await faceapi.detectAllFaces(video, new faceapi.TinyFaceDetectorOptions())
+                .withFaceLandmarks()
+                .withFaceDescriptors();
+
+            const resizedDetections = faceapi.resizeResults(detections, displaySize);
+            const context = overlay.getContext('2d');
+            context.clearRect(0, 0, overlay.width, overlay.height);
+            
+            let isUnknownFaceDetected = false;
+
+            if (faceMatcher && resizedDetections.length > 0) {
+                // ถ้ามีตัวเปรียบเทียบ และเจอตน
+                const results = resizedDetections.map(d => faceMatcher.findBestMatch(d.descriptor));
+
+                results.forEach((result, i) => {
+                    const box = resizedDetections[i].detection.box;
+                    const label = result.toString();
+                    const isUnknown = label.includes('unknown');
+
+                    // ตั้งค่าสีกรอบและข้อความ
+                    const color = isUnknown ? '#EF4444' : '#22D3EE'; // red-500 or cyan-400
+                    const text = isUnknown ? `Unknown (กรุณาลงทะเบียน)` : `${result.label}`;
+                    
+                    // วาดกล่อง
+                    const drawBox = new faceapi.draw.DrawBox(box, { 
+                        label: text, 
+                        boxColor: color, 
+                        drawLabelOptions: { 
+                            fontColor: '#FFFFFF', 
+                            backgroundColor: color 
+                        } 
+                    });
+                    drawBox.draw(overlay);
+
+                    if (isUnknown) {
+                        isUnknownFaceDetected = true;
+                    } else {
+                        // ถ้าเจอคนที่รู้จัก ให้เช็คชื่อ
+                        logAttendance(result.label);
+                    }
+                });
+
+            } else if (resizedDetections.length > 0) {
+                // ถ้ายังไม่มีคนลงทะเบียน (faceMatcher = null) แต่เจอหน้า
+                isUnknownFaceDetected = true;
+                resizedDetections.forEach(detection => {
+                    const box = detection.detection.box;
+                    const drawBox = new faceapi.draw.DrawBox(box, { 
+                        label: 'Unknown (กรุณาลงทะเบียน)', 
+                        boxColor: '#EF4444',
+                        drawLabelOptions: { 
+                            fontColor: '#FFFFFF', 
+                            backgroundColor: '#EF4444' 
+                        } 
+                    });
+                    drawBox.draw(overlay);
+                });
+            }
+            
+            // อัปเดต UI (Glow effect)
+            if (isUnknownFaceDetected) {
+                registrationBox.classList.add('glow-prompt');
+                registerStatus.innerText = "ตรวจพบใบหน้าที่ไม่รู้จัก! กรุณากรอกข้อมูลและลงทะเบียน";
+            } else {
+                registrationBox.classList.remove('glow-prompt');
+                registerStatus.innerText = "เมื่อกล้องเห็นใบหน้าของคุณ ให้กรอกข้อมูลและกดลงทะเบียน";
+            }
+
+            // เรียกซ้ำ
+            startFaceDetection();
+        }
+
+        // -----------------------------------------------------------------
+        // 4. การลงทะเบียนใบหน้า (ปุ่มกด)
+        // -----------------------------------------------------------------
+        async function handleRegistration() {
+            const name = nameInput.value;
+            const phone = phoneInput.value;
+            
+            if (!name || !phone) {
+                alert("กรุณากรอกชื่อและเบอร์มือถือให้ครบถ้วน");
+                return;
+            }
+            if (registeredUsers.has(name)) {
+                alert("ชื่อนี้ถูกลงทะเบียนแล้วในระบบ");
+                return;
+            }
+            
+            isDetecting = false; // หยุดตรวจจับชั่วคราว
+            registerButton.disabled = true;
+            registerButton.innerText = "กำลังประมวลผล...";
+            updateStatus(`กำลังลงทะเบียน ${name}...`, "blue");
+
+            try {
+                // 1. ตรวจจับใบหน้าที่ชัดที่สุด
+                const detection = await faceapi.detectSingleFace(video, new faceapi.TinyFaceDetectorOptions())
+                    .withFaceLandmarks()
+                    .withFaceDescriptor();
+
+                if (!detection) {
+                    throw new Error("ไม่พบใบหน้า กรุณามองกล้องนิ่งๆ");
+                }
+
+                // 2. สร้าง LabeledFaceDescriptor (ลายพิมพ์ใบหน้า)
+                const newDescriptor = new faceapi.LabeledFaceDescriptors(name, [detection.descriptor]);
+                labeledFaceDescriptors.push(newDescriptor);
+                
+                // 3. อัปเดต FaceMatcher
+                faceMatcher = new faceapi.FaceMatcher(labeledFaceDescriptors, 0.6);
+                
+                // 4. เก็บข้อมูลผู้ใช้
+                registeredUsers.set(name, phone);
+                
+                // 5. จับภาพหน้าจอ (สำหรับส่งไป Google Sheet)
+                const tempCanvas = document.createElement('canvas');
+                tempCanvas.width = video.videoWidth;
+                tempCanvas.height = video.videoHeight;
+                tempCanvas.getContext('2d').drawImage(video, 0, 0);
+                const imageData = tempCanvas.toDataURL('image/jpeg', 0.8).split(',')[1]; // เอาเฉพาะ base64 data
+
+                // 6. ส่งข้อมูลไป Google Sheet (โดยใช้ URL ที่ฝังไว้)
+                await sendRegistrationToGoogleSheet(name, phone, detection.descriptor, imageData);
+
+                updateStatus(`ลงทะเบียน ${name} สำเร็จ!`, "green");
+                nameInput.value = "";
+                phoneInput.value = "";
+
+            } catch (err) {
+                console.error("เกิดข้อผิดพลาดในการลงทะเบียน:", err);
+                updateStatus(`ลงทะเบียนไม่สำเร็จ: ${err.message}`, "red");
+                // ถ้าล้มเหลว, เอา descriptor ล่าสุดออก (ถ้ามันถูกเพิ่มไปแล้ว)
+                if (labeledFaceDescriptors[labeledFaceDescriptors.length - 1]?.label === name) {
+                    labeledFaceDescriptors.pop();
+                    faceMatcher = new faceapi.FaceMatcher(labeledFaceDescriptors, 0.6);
+                    registeredUsers.delete(name);
+                }
+            } finally {
+                isDetecting = true; // กลับมาตรวจจับต่อ
+                startFaceDetection();
+                registerButton.disabled = false;
+                registerButton.innerText = "ลงทะเบียนใบหน้า";
+            }
+        }
+        
+        // -----------------------------------------------------------------
+        // 5. การเช็คชื่อ (อัตโนมัติ)
+        // -----------------------------------------------------------------
+        function logAttendance(name) {
+            const now = Date.now();
+            const lastLogTime = lastDetection[name] || 0;
+            const cooldown = 10000; // Cooldown 10 วินาที
+            
+            // ถ้าเพิ่งเช็คชื่อคนนี้ไปไม่ถึง 10 วินาที, ไม่ต้องทำอะไร
+            if (now - lastLogTime < cooldown) {
+                return;
+            }
+
+            // อัปเดตเวลาล่าสุด
+            lastDetection[name] = now;
+            
+            const currentDate = new Date();
+            const dateStr = currentDate.toLocaleDateString('th-TH', { year: 'numeric', month: '2-digit', day: '2-digit' });
+            const timeStr = currentDate.toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+            
+            const phone = registeredUsers.get(name) || "N/A";
+
+            // สร้าง Log HTML
+            const logEntry = document.createElement('div');
+            logEntry.className = "bg-green-100 p-3 rounded-lg shadow-sm border border-green-200 animate-pulse";
+            logEntry.innerHTML = `
+                <p class="font-semibold text-green-800">${name}</p>
+                <p class="text-sm text-gray-700">เบอร์มือถือ: ${phone}</p>
+                <p class="text-sm text-gray-600">เวลาเช็คชื่อ: ${timeStr} (${dateStr})</p>
+            `;
+            
+            // เพิ่ม Log ใหม่ไว้ด้านบน
+            attendanceLogContainer.prepend(logEntry);
+            
+            // ลบ pulse animation ออกหลังจากแสดงผล
+            setTimeout(() => {
+                logEntry.classList.remove('animate-pulse');
+            }, 500);
+
+            // ส่งข้อมูลไป Google Sheet
+            sendAttendanceToGoogleSheet(dateStr, timeStr, name, phone);
+        }
+        
+        // -----------------------------------------------------------------
+        // 6. ส่งข้อมูลไป Google Sheets
+        // -----------------------------------------------------------------
+        
+        // ส่งข้อมูลการ "ลงทะเบียน"
+        async function sendRegistrationToGoogleSheet(name, phone, descriptor, imageData) {
+            const sheetURL = GOOGLE_SHEET_URL; // ใช้ URL ที่ฝังไว้
+            // if (!isValidSheetURL(sheetURL)) return; // ไม่ต้องเช็คแล้ว
+
+            const payload = {
+                type: 'registration',
+                name: name,
+                phone: phone,
+                descriptor: Array.from(descriptor), // แปลง Float32Array เป็น Array ธรรมดา
+                imageData: imageData // Base64 string
+            };
+
+            try {
+                // ใช้ 'no-cors' เพื่อยิงข้อมูลไปโดยไม่สน error (Fire and Forget)
+                await fetch(sheetURL, {
+                    method: 'POST',
+                    mode: 'no-cors',
+                    cache: 'no-cache',
+                    headers: {
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify(payload),
+                    redirect: 'follow'
+                });
+                console.log("ส่งข้อมูลลงทะเบียนไป Google Sheet แล้ว (no-cors)");
+            } catch (err) {
+                // แม้จะใช้ no-cors, ก็อาจจะมี error (เช่น network error)
+                console.error("Error (no-cors) sending registration to Google Sheet:", err);
+            }
+        }
+
+        // ส่งข้อมูลการ "เช็คชื่อ"
+        async function sendAttendanceToGoogleSheet(date, time, name, phone) {
+            const sheetURL = GOOGLE_SHEET_URL; // ใช้ URL ที่ฝังไว้
+            // if (!isValidSheetURL(sheetURL)) return; // ไม่ต้องเช็คแล้ว
+
+            const payload = {
+                type: 'attendance',
+                date: date,
+                time: time,
+                name: name,
+                phone: phone
+            };
+
+            try {
+                // ใช้ 'no-cors'
+                await fetch(sheetURL, {
+                    method: 'POST',
+                    mode: 'no-cors',
+                    cache: 'no-cache',
+                    headers: {
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify(payload),
+                    redirect: 'follow'
+                });
+                console.log(`ส่งข้อมูลเช็คชื่อ ${name} ไป Google Sheet แล้ว (no-cors)`);
+            } catch (err) { // *** นี่คือจุดที่แก้ไข: เพิ่ม { ***
+                console.error("Error (no-cors) sending attendance to Google Sheet:", err);
+            }
+        }
+
+        // -----------------------------------------------------------------
+        // 7. Utility และ Event Listeners
+        // -----------------------------------------------------------------
+        
+        // ฟังก์ชันตรวจสอบ URL
+        function isValidSheetURL(url) {
+            return url && url.startsWith("https://script.google.com/");
+        }
+        
+        // อัปเดตกล่องสถานะ
+        function updateStatus(message, color) {
+            statusText.innerText = message;
+            const statusBox = document.getElementById('status-box');
+            
+            // ลบสีเก่า
+            statusBox.classList.remove('bg-blue-100', 'border-blue-500', 'text-blue-700');
+            statusBox.classList.remove('bg-green-100', 'border-green-500', 'text-green-700');
+            statusBox.classList.remove('bg-yellow-100', 'border-yellow-500', 'text-yellow-700');
+            statusBox.classList.remove('bg-red-100', 'border-red-500', 'text-red-700');
+            
+            // เพิ่มสีใหม่
+            if (color === "green") {
+                statusBox.classList.add('bg-green-100', 'border-green-500', 'text-green-700');
+            } else if (color === "yellow") {
+                statusBox.classList.add('bg-yellow-100', 'border-yellow-500', 'text-yellow-700');
+            } else if (color === "red") {
+                statusBox.classList.add('bg-red-100', 'border-red-500', 'text-red-700');
+            } else { // default blue
+                statusBox.classList.add('bg-blue-100', 'border-blue-500', 'text-blue-700');
+            }
+        }
+        
+        // Event Listener สำหรับปุ่มลงทะเบียน
+        registerButton.addEventListener('click', handleRegistration);
+        
+        // Event Listener สำหรับการกด Enter ในช่องกรอก
+        nameInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') handleRegistration();
+        });
+        phoneInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') handleRegistration();
+        });
+        
+        // ไม่ต้องใช้ Event Listener สำหรับช่อง URL อีกต่อไป
+        // googleSheetURLInput.addEventListener('input', ...);
+
+        // Event Listener สำหรับปรับขนาดหน้าจอ
+        window.addEventListener('resize', setupCanvas);
+        
+        // เริ่มต้นการทำงานทั้งหมด
+        loadModelsAndStartCamera();
+
+    </script>
+</body>
+</html>
+
+
+
+
+
